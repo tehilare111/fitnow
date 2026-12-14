@@ -1,4 +1,4 @@
-const CACHE = 'fitnow-v1';
+const CACHE = 'fitnow-v2';
 const SHELL = ['./', 'index.html', 'app.css', 'app.js', 'backend.js', 'icon.svg', 'icon-180.png', 'manifest.webmanifest', 'vendor/leaflet/leaflet.js', 'vendor/leaflet/leaflet.css'];
 
 self.addEventListener('install', (e) => e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting())));

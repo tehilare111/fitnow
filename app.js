@@ -23,6 +23,7 @@ const TIME_OPTIONS = [
 const DIST_OPTIONS = [1, 2, 3, 5, 10];
 const TYPES = [
   { id: 'all', label: 'All' },
+  { id: 'gym', label: 'Gyms' },
   { id: 'yoga', label: 'Yoga', words: ['yoga', 'יוגה', 'ויניאסה', 'vinyasa', 'ביקראם', 'bikram', 'hatha', 'האטה', 'אשטנגה', 'ashtanga', 'יין', 'yin'] },
   { id: 'pilates', label: 'Pilates', words: ['pilates', 'פילאטיס', 'reformer', 'רפורמר', 'barre', 'בר '] },
   { id: 'strength', label: 'Strength & HIIT', words: ['hiit', 'power', 'strength', 'כוח', 'פונקציונל', 'functional', 'trx', 'crossfit', 'קרוספיט', 'boost', 'booty', 'core', 'gym', 'עיצוב', 'אימון', 'tabata', 'טבטה', 'circuit', 'סיבולת', 'kettlebell', 'barbell', 'ברבל'] },
@@ -33,7 +34,7 @@ const TYPES = [
   { id: 'other', label: 'Other' },
 ];
 
-const TYPE_ICON = { all: '✨', yoga: '🧘', pilates: '🤸', strength: '🏋️', spin: '🚴', dance: '💃', martial: '🥊', wellness: '💆', other: '🎯' };
+const TYPE_ICON = { all: '✨', gym: '💪', yoga: '🧘', pilates: '🤸', strength: '🏋️', spin: '🚴', dance: '💃', martial: '🥊', wellness: '💆', other: '🎯' };
 
 const state = {
   place: store.get('place', null),
@@ -50,6 +51,7 @@ const state = {
   visits: new Map(),
   history: [],
   clubs: new Map(),
+  gyms: new Map(),
   lessons: [],
   searching: false,
   progress: { done: 0, total: 0 },
@@ -289,13 +291,13 @@ async function runSearch() {
   searchAbort?.abort();
   const controller = new AbortController();
   searchAbort = controller;
-  Object.assign(state, { lessons: [], clubs: new Map(), searching: true, progress: { done: 0, total: 0 }, quota: null, noBooking: 0, error: null });
+  Object.assign(state, { lessons: [], clubs: new Map(), gyms: new Map(), searching: true, progress: { done: 0, total: 0 }, quota: null, noBooking: 0, error: null });
   $('refreshBtn').classList.add('spinning');
   render();
 
   const [from, to] = timeWindow(state.time);
   const q = new URLSearchParams({ lat: state.place.lat, lng: state.place.lng, radiusKm: state.dist, from, to });
-  if (!['all', 'other'].includes(state.type)) q.set('type', state.type);
+  if (!['all', 'other', 'gym'].includes(state.type)) q.set('type', state.type);
   try {
     await backend.search(Object.fromEntries(q), (ev) => controller.signal.aborted || onSearchEvent(ev), () => controller.signal.aborted);
     if (controller.signal.aborted) return;
@@ -322,10 +324,15 @@ function onSearchEvent(ev) {
   else if (ev.type === 'club') {
     state.progress.done++;
     state.clubs.set(ev.club.id, ev.club);
+    // A place with no online schedule is a walk-in place, same as a gym.
+    if (ev.error) state.gyms.set(ev.club.id, { ...ev.club, callToBook: true });
     for (const l of ev.lessons) {
       l.type = classify(l, ev.club.name);
       state.lessons.push(l);
     }
+  } else if (ev.type === 'gym') {
+    state.gyms.set(ev.club.id, ev.club);
+    if (!state.clubs.has(ev.club.id)) state.clubs.set(ev.club.id, ev.club);
   } else if (ev.type === 'done') {
     state.quota = ev.quota;
     state.noBooking = ev.noBooking;
@@ -364,6 +371,53 @@ function visibleLessons({ ignoreType = false, ignoreScope = false } = {}) {
     return true;
   });
 }
+
+function visibleGyms() {
+  const q = state.q.trim().toLowerCase();
+  return [...state.gyms.values()]
+    .filter((g) => {
+      if (state.scope === 'favorites' && !state.favorites.has(g.id)) return false;
+      if (state.scope === 'visited' && !visitsOf(g.id)) return false;
+      return !q || `${g.name} ${g.address ?? ''}`.toLowerCase().includes(q);
+    })
+    .sort((a, b) => Boolean(a.callToBook) - Boolean(b.callToBook) || a.km - b.km);
+}
+
+const entryChecks = new Map();
+function entryCheck(clubId) {
+  if (!entryChecks.has(clubId)) {
+    const entry = { at: Date.now(), result: null };
+    entryChecks.set(clubId, entry);
+    api(`/api/entry?id=${encodeURIComponent(clubId)}`)
+      .then((r) => (entry.result = r))
+      .catch(() => entryChecks.delete(clubId))
+      .finally(queueRender);
+  }
+  const entry = entryChecks.get(clubId);
+  if (entry && Date.now() - entry.at > 10 * 60_000) entryChecks.delete(clubId);
+  return entry?.result ?? null;
+}
+
+function gymCard(g, check) {
+  const entry = g.callToBook ? null : check ? entryCheck(g.id) : entryChecks.get(g.id)?.result;
+  const pill = g.callToBook
+    ? el('span', { class: 'pill checking' }, 'Call to book')
+    : !entry
+    ? check ? el('span', { class: 'pill checking' }, 'Checking…') : null
+    : entry.allowed
+      ? el('span', { class: 'pill open' }, 'Walk in')
+      : el('span', { class: 'pill blocked' }, 'Not allowed');
+  return el(
+    'button',
+    { class: `card gym${entry && !entry.allowed ? ' dim' : ''}`, 'data-type': 'gym', onclick: () => openClubSheet(g.id) },
+    g.logo ? el('img', { class: 'gym-logo', src: g.logo, alt: '', loading: 'lazy' }) : el('span', { class: 'gym-logo' }, '💪'),
+    el('div', { class: 'card-main' }, el('h3', { dir: 'auto' }, g.name), el('div', { class: 'sub', dir: 'auto' }, [g.kind, g.address].filter(Boolean).join(' · ')), clubTags(g.id)),
+    el('div', { class: 'card-side' }, pill, el('span', { class: 'km' }, `${g.km} km`)),
+  );
+}
+
+// Only the nearest places are checked against the plan, so opening the tab does not fire hundreds of requests.
+const gymCards = (gyms) => gyms.map((g, i) => gymCard(g, i < 30));
 
 function chip(label, active, onclick, count, extraClass = '') {
   return el('button', { class: `chip ${extraClass}${active ? ' active' : ''}`, onclick }, label, count != null ? el('span', { class: 'count' }, count) : null);
@@ -407,15 +461,19 @@ function renderFilters() {
 
   const pool = visibleLessons({ ignoreType: true });
   const counts = Object.fromEntries(TYPES.map((t) => [t.id, t.id === 'all' ? pool.length : pool.filter((l) => l.type === t.id).length]));
+  counts.gym = visibleGyms().length;
   $('typeChips').replaceChildren(
     ...TYPES.filter((t) => t.id === 'all' || counts[t.id] > 0 || state.type === t.id).map((t) =>
       el('button', { class: `cat${state.type === t.id ? ' active' : ''}`, onclick: () => {
+        const before = state.type;
         state.type = state.type === t.id ? 'all' : t.id;
-        runSearch();
+        // Gyms come with every search, so switching to them or back to All needs no new search.
+        if ([before, state.type].every((x) => x === 'gym' || x === 'all') && state.progress.total) render();
+        else runSearch();
       } },
         el('span', { class: 'tile' }, TYPE_ICON[t.id]),
         el('span', { class: 'label' }, t.id === 'strength' ? 'Strength' : t.id === 'martial' ? 'Martial' : t.label),
-        state.lessons.length && t.id !== 'all' ? el('span', { class: 'n' }, counts[t.id]) : null),
+        (state.lessons.length || t.id === 'gym') && t.id !== 'all' ? el('span', { class: 'n' }, counts[t.id]) : null),
     ),
   );
   $('sortBtn').textContent = state.sort === 'time' ? 'By time' : 'By studio';
@@ -533,6 +591,9 @@ function emptyState() {
   if (q.length >= 3) {
     return el('div', { class: 'empty' }, el('b', { dir: 'auto' }, `No class, studio or coach matches “${q}”`), addressSuggest(q));
   }
+  if (state.type === 'gym') {
+    return el('div', { class: 'empty' }, el('b', {}, 'No gyms found here'), 'Try a wider distance in the filters.');
+  }
   const scopeHint =
     state.scope === 'favorites'
       ? 'None of your favorite studios have classes here. Star studios from a class or the map.'
@@ -570,12 +631,27 @@ function renderList() {
     );
     return;
   }
+  if (state.type === 'gym') {
+    const gyms = visibleGyms();
+    if (gyms.length) {
+      list.replaceChildren(el('p', { class: 'hint gym-hint' }, 'No booking needed: go there and check in with the Freefit app at the entrance.'), ...gymCards(gyms), ...(state.searching ? [el('div', { class: 'skeleton' })] : []));
+    } else {
+      list.replaceChildren(...(state.searching ? Array.from({ length: 6 }, () => el('div', { class: 'skeleton' })) : [emptyState()]));
+    }
+    return;
+  }
   const lessons = visibleLessons();
+  const matchedGyms = state.q.trim().length >= 2 ? visibleGyms() : [];
+  if (!lessons.length && matchedGyms.length) {
+    list.replaceChildren(el('div', { class: 'group-title' }, 'Gyms & walk-in places'), ...gymCards(matchedGyms));
+    return;
+  }
   if (!lessons.length) {
     list.replaceChildren(...(state.searching ? Array.from({ length: 6 }, () => el('div', { class: 'skeleton' })) : [emptyState()]));
     return;
   }
   const nodes = state.sort === 'studio' ? byStudio(lessons) : byTime(lessons);
+  if (matchedGyms.length) nodes.push(el('div', { class: 'group-title' }, 'Gyms & walk-in places'), ...gymCards(matchedGyms));
   if (state.searching) nodes.push(el('div', { class: 'skeleton' }));
   list.replaceChildren(...nodes);
 }
@@ -832,7 +908,15 @@ async function openClubSheet(clubId) {
     );
     for (const l of lessons) l.type = classify(l, club.name);
     const nodes = [];
-    if (error) nodes.push(el('div', { class: 'notice warn', dir: 'auto' }, `No online class booking here: ${error}`));
+    if (error) nodes.push(el('div', { class: 'notice warn', dir: 'auto' }, 'Classes here cannot be booked online through Freefit. Call the place to reserve a spot.'));
+    else if (state.gyms.has(club.id)) {
+      const entry = await api(`/api/entry?id=${encodeURIComponent(club.id)}`).catch(() => null);
+      nodes.push(
+        entry && !entry.allowed
+          ? el('div', { class: 'notice bad', dir: 'auto' }, entry.message || 'Your plan does not allow entry here right now.')
+          : el('div', { class: 'notice ok', dir: 'auto' }, el('b', {}, entry ? 'Your plan allows entry here. ' : ''), 'No booking needed: go there and check in with the Freefit app at the entrance.', entry?.message ? el('div', { dir: 'auto' }, entry.message) : null),
+      );
+    }
     else if (!lessons.length) nodes.push(el('p', { class: 'hint' }, 'No classes on the schedule for the next week.'));
     let day = null;
     for (const l of lessons) {
@@ -1133,6 +1217,7 @@ document.addEventListener('visibilitychange', () => {
   const p = new URLSearchParams(location.search);
   const lat = Number(p.get('lat'));
   const lng = Number(p.get('lng'));
+  if (TYPES.some((t) => t.id === p.get('type'))) state.type = p.get('type');
   if (p.has('lat') && Number.isFinite(lat) && Number.isFinite(lng)) {
     state.place = { label: p.get('label') || 'Shared location', lat, lng };
     store.set('place', state.place);

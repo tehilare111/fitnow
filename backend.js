@@ -257,6 +257,7 @@ function clubView(club, coords, km) {
     name: club.Name,
     address: club.Address,
     area: club.AreaName,
+    kind: club.ClubTypeName ?? null,
     phone: club.Phone,
     logo,
     lat: coords.lat,
@@ -338,6 +339,9 @@ async function search(params, emit, isClosed) {
   const inCategorySet = new Set(inCategory);
   const ranked = [...inCategory, ...withClasses.filter((x) => !inCategorySet.has(x))];
   const candidates = ranked.slice(0, maxClubs);
+  if (flagsPresent) {
+    for (const x of located.filter((x) => !hasClasses(x.club)).slice(0, 80)) emit({ type: 'gym', club: clubView(x.club, x.coords, x.km) });
+  }
   emit({ type: 'start', total: candidates.length, clubsInRadius: located.length, skipped: ranked.length - candidates.length, categoryStudios: Math.min(inCategory.length, candidates.length) });
 
   let quota = null;
@@ -601,6 +605,10 @@ const routes = {
     const lat = Number(q.get('lat'));
     const lng = Number(q.get('lng'));
     return clubLessons(clubIdOf(q), q.has('lat') && Number.isFinite(lat) && Number.isFinite(lng) ? { lat, lng } : null);
+  },
+  '/api/entry': async (q) => {
+    const limit = await checkLimit(clubIdOf(q), dotted(new Date()));
+    return { allowed: limit.allowed, message: limit.message, studio: limit.studio };
   },
   '/api/history': () => history(),
   '/api/inbox': () => inbox(),
